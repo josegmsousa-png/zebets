@@ -80,7 +80,8 @@
   .stat-card.green .stat-value { color: var(--green); }
   .stat-card.red { border-color: rgba(248,113,113,0.25); background: var(--red-bg); }
   .stat-card.red .stat-value { color: var(--red); }
-  .charts-row { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; margin-bottom: 1.2rem; }
+  .charts-row { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 12px; margin-bottom: 1.2rem; }
+  @media (max-width: 900px) { .charts-row { grid-template-columns: 1fr; } }
   .chart-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 1.2rem; box-shadow: var(--shadow); }
   .chart-title { font-size: 12px; font-weight: 500; color: var(--muted2); text-transform: uppercase; letter-spacing: 0.07em; margin-bottom: 0.8rem; }
   .chart-wrap { position: relative; height: 200px; }
@@ -250,7 +251,7 @@
       <div class="chart-wrap"><canvas id="balanceChart"></canvas></div>
     </div>
     <div class="chart-card">
-      <div class="chart-title">Win / Loss Ratio</div>
+      <div class="chart-title">Win / Loss · This Month</div>
       <div style="position:relative;height:160px;">
         <canvas id="wrChart"></canvas>
         <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none;">
@@ -259,6 +260,18 @@
         </div>
       </div>
       <div class="donut-legend" id="donutLegend"></div>
+    </div>
+    <div class="chart-card">
+      <div class="chart-title">Win / Loss · Season</div>
+      <div style="position:relative;height:160px;">
+        <canvas id="seasonChart"></canvas>
+        <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none;">
+          <div id="seasonPct" style="font-size:1.5rem;font-weight:600;line-height:1;color:var(--green);">—</div>
+          <div style="font-size:11px;color:var(--muted);margin-top:3px;letter-spacing:0.05em;">WIN RATE</div>
+        </div>
+      </div>
+      <div class="donut-legend" id="seasonLegend"></div>
+      <div id="seasonRange" style="font-size:10px;color:var(--muted);text-align:center;margin-top:6px;letter-spacing:0.04em;"></div>
     </div>
   </div>
   <div class="bets-card">
@@ -695,7 +708,9 @@ function computeDailyBalances(monthKey) {
 
 let allBets = [];
 let activeMonth = null;
-let balChart = null, donutChart = null;
+let balChart = null, donutChart = null, seasonChart = null;
+// Start of the current journey/season — W/L is tracked separately from this month onward
+const SEASON_START = '2026-11';
 
 function setLoading(pct) {
   document.getElementById('loadingBar').style.width = pct + '%';
@@ -959,6 +974,24 @@ function render() {
   const pendingCount = bets.filter(b => !b.outcome).length;
   const pushedCount = bets.filter(b => b.outcome === 'P').length;
   renderDonutChart(wins, losses, pendingCount, pushedCount);
+
+  // Season / journey W/L — cumulative from SEASON_START onward (stable across month tabs),
+  // accas counted once using their derived outcome.
+  const seasonUnits = allBets.filter(b => {
+    if (b.bet === '__month_placeholder__') return false;
+    if (b.acca_id && b.acca_leg !== 1) return false;
+    const d = new Date(b.date);
+    const k = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0');
+    return k >= SEASON_START;
+  });
+  let seasonW = 0, seasonL = 0, seasonPend = 0, seasonPush = 0;
+  for (const b of seasonUnits) {
+    const o = b.acca_id ? getAccaOutcome(b.acca_id) : b.outcome;
+    if (o === 'W') seasonW++; else if (o === 'L') seasonL++; else if (o === 'P') seasonPush++; else seasonPend++;
+  }
+  renderSeasonDonut(seasonW, seasonL, seasonPend, seasonPush);
+  document.getElementById('seasonRange').textContent = 'Since ' + monthLabel(SEASON_START);
+
   renderTable(bets);
 }
 
@@ -1001,6 +1034,28 @@ function renderDonutChart(wins, losses, pending, pushes = 0) {
   // Pushes aren't a ring slice (void = no win/loss), but show a count so the totals reconcile
   if (pushes > 0) legend.push(['Pushed ('+pushes+')','#94a3b8']);
   document.getElementById('donutLegend').innerHTML =
+    legend.map(([l,c])=>
+      '<div class="legend-item"><div class="legend-dot" style="background:'+c+'"></div><span style="color:var(--muted2);font-size:13px">'+l+'</span></div>'
+    ).join('');
+}
+
+function renderSeasonDonut(wins, losses, pending, pushes = 0) {
+  lastSeasonArgs = [wins, losses, pending, pushes];
+  const settled = wins + losses;
+  const wrPct = settled ? ((wins/settled)*100).toFixed(1) : null;
+  const pctEl = document.getElementById('seasonPct');
+  pctEl.textContent = wrPct !== null ? wrPct + '%' : '—';
+  pctEl.style.color = wrPct !== null ? (parseFloat(wrPct)>=50?'var(--green)':'var(--red)') : 'var(--muted)';
+  if (seasonChart) seasonChart.destroy();
+  const ctx = document.getElementById('seasonChart').getContext('2d');
+  seasonChart = new Chart(ctx, {
+    type:'doughnut',
+    data:{ labels:['Wins','Losses','Pending'], datasets:[{ data:[wins,losses,pending], backgroundColor:['rgba(34,211,163,0.85)','rgba(248,113,113,0.85)','rgba(251,191,36,0.5)'], borderColor:['#22d3a3','#f87171','#fbbf24'], borderWidth:1.5, hoverOffset:6 }] },
+    options:{ responsive:true, maintainAspectRatio:false, cutout:'72%', plugins:{ legend:{display:false}, tooltip:{ backgroundColor:'#1a1e2a', borderColor:'rgba(255,255,255,0.1)', borderWidth:1, titleColor:'#9ca3af', bodyColor:'#f0f2f8' } } }
+  });
+  const legend = [['Wins ('+wins+')','var(--green)'],['Losses ('+losses+')','var(--red)'],['Pending ('+pending+')','var(--amber)']];
+  if (pushes > 0) legend.push(['Pushed ('+pushes+')','#94a3b8']);
+  document.getElementById('seasonLegend').innerHTML =
     legend.map(([l,c])=>
       '<div class="legend-item"><div class="legend-dot" style="background:'+c+'"></div><span style="color:var(--muted2);font-size:13px">'+l+'</span></div>'
     ).join('');
@@ -1815,8 +1870,10 @@ function toggleTheme() {
   // Redraw charts with new colours
   if (balChart) renderBalanceChart();
   if (donutChart) renderDonutChart(...lastDonutArgs);
+  if (seasonChart) renderSeasonDonut(...lastSeasonArgs);
 }
 let lastDonutArgs = [0,0,0];
+let lastSeasonArgs = [0,0,0,0];
 
 // Apply saved theme
 const savedTheme = localStorage.getItem('zebets_theme') || 'dark';
